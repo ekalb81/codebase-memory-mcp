@@ -16013,17 +16013,33 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
                     "    pub fn write(w: bool) -> Opts {\n"
                     "        Opts { w }\n"
                     "    }\n"
-                    "}\n");
+                    "    pub fn enabled() -> bool { true }\n"
+                    "}\n"
+                    "pub type Alias = Opts;\n"
+                    "pub use self::Opts as Handle;\n");
+    write_temp_file(tmp, "src/other.rs", "pub fn decode(p: &str) -> usize { p.len() }\n");
     write_temp_file(tmp, "src/cache.rs",
+                    "pub fn unpack(p: &str) -> usize { p.len() }\n"
+                    "pub fn decode(p: &str) -> usize { p.len() }\n"
                     "pub fn write(p: &str) -> usize {\n"
                     "    p.len()\n"
                     "}\n");
     write_temp_file(tmp, "src/main.rs",
                     "mod cache;\n"
                     "mod fsx;\n"
+                    "mod other;\n"
                     "\n"
+                    "use crate::cache::decode;\n"
                     "use crate::fsx::Opts;\n"
+                    "use external_lib::wire::Packet;\n"
                     "\n"
+                    "fn unique() { external_lib::wire::Packet::unpack(42); }\n"
+                    "fn external() { external_lib::wire::Packet::decode(42); }\n"
+                    "fn short() { Packet::decode(42); }\n"
+                    "fn imported() { decode(\"x\"); }\n"
+                    "fn local() { crate::fsx::Opts::enabled(); }\n"
+                    "fn alias() { crate::fsx::Alias::enabled(); }\n"
+                    "fn reexport() { crate::fsx::Handle::enabled(); }\n"
                     "fn run() -> bool {\n"
                     "    let o = Opts::write(true);\n"
                     "    o.w\n"
@@ -16032,6 +16048,7 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
                     "fn main() {\n"
                     "    run();\n"
                     "    cache::write(\"x\");\n"
+                    "    cache::decode(\"x\");\n"
                     "}\n");
     cbm_pipeline_t *p = NULL;
     cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_assoc.db", &p);
@@ -16043,6 +16060,16 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
     ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "run", "write", "src/cache.rs"), 0);
     /* ... while the module-qualified free call keeps its target. */
     ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "main", "write", "src/cache.rs"), 1);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "unique", "unpack", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "external", "decode", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "external", "decode", "src/other.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "short", "decode", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "short", "decode", "src/other.rs"), 0);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "imported", "decode", "src/cache.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "main", "decode", "src/cache.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "local", "enabled", "src/fsx.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "alias", "enabled", "src/fsx.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "reexport", "enabled", "src/fsx.rs"), 1);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
