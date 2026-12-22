@@ -16138,6 +16138,47 @@ static int rust_generic_impl_attribution_case(int pad_files) {
     PASS();
 }
 
+static int rust_inline_import_case(int pad_files) {
+    char tmp[] = "/tmp/cbm_rust_inline_XXXXXX";
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    write_temp_file(tmp, "src/lib.rs",
+                    "fn prepare() {}\n"
+                    "pub struct Fixture;\n"
+                    "impl Fixture { pub fn start() { prepare(); } }\n"
+                    "mod child { use super::{Fixture, prepare}; }\n"
+                    "mod a; mod b; mod app;\n");
+    write_temp_file(tmp, "src/a.rs", "pub fn new() {}\n");
+    write_temp_file(tmp, "src/b.rs", "pub fn new() {}\n");
+    write_temp_file(tmp, "src/app.rs",
+                    "use crate::a;\n"
+                    "fn top() { a::new(); }\n"
+                    "mod inner { use crate::a; pub fn nested() { a::new(); } }\n");
+    cbm_pipeline_t *p = NULL;
+    cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_inline.db", &p);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_has_strategy(s, project, "start", "prepare", "\"strategy\":\"lsp_"));
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "top", "new", "src/a.rs"), 1);
+    ASSERT_TRUE(cross_file_call_has_strategy(s, project, "nested", "new", "\"strategy\":\"lsp_"));
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "nested", "new", "src/a.rs"), 1);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "nested", "new", "src/b.rs"), 0);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_rust_inline_import_preserves_parent_call) {
+    return rust_inline_import_case(0);
+}
+
+TEST(pipeline_rust_inline_import_preserves_parent_call_parallel) {
+    return rust_inline_import_case(52);
+}
+
 TEST(pipeline_rust_generic_impl_method_sources_its_calls) {
     return rust_generic_impl_attribution_case(0);
 }
@@ -44560,6 +44601,8 @@ SUITE(pipeline_d) {
     RUN_TEST(pipeline_rust_grouped_import_resolves_assoc_call_issue2922);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake_parallel);
+    RUN_TEST(pipeline_rust_inline_import_preserves_parent_call);
+    RUN_TEST(pipeline_rust_inline_import_preserves_parent_call_parallel);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls_parallel);
     RUN_TEST(pipeline_rust_std_receiver_never_binds_project_method);
