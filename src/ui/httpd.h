@@ -57,6 +57,10 @@ typedef struct {
     char query[CBM_SZ_2K];
     unsigned char http_minor; /* 0 for HTTP/1.0, 1 for HTTP/1.1 */
     char origin[CBM_SZ_256];
+    bool origin_present;
+    char authorization[CBM_SZ_512];
+    char mcp_session[CBM_SZ_128];
+    char mcp_version[CBM_SZ_32];
     char host[CBM_SZ_256];
     char content_type[CBM_SZ_128];
     char accept_language[CBM_SZ_256];
@@ -102,6 +106,7 @@ void cbm_http_conn_set_send_deadline_ms(cbm_http_conn_t *c, int ms);
 /* Wait up to timeout_ms for a client. NULL on timeout (caller re-checks
  * its stop flag and calls again). */
 cbm_http_conn_t *cbm_httpd_accept(cbm_httpd_t *d, int timeout_ms);
+cbm_http_conn_t *cbm_httpd_accept_independent(cbm_httpd_t *d, int timeout_ms);
 
 /* Read and parse one request from the connection.
  * Returns 0 on success. On failure returns the HTTP status the caller

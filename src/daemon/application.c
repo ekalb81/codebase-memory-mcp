@@ -3326,6 +3326,9 @@ static cbm_daemon_runtime_application_status_t application_set_context(
         return CBM_DAEMON_RUNTIME_APPLICATION_REJECTED;
     }
     cbm_mcp_server_set_tool_profile(session->mcp, tool_profile);
+    if (request[0] == CBM_DAEMON_APPLICATION_REQUEST_SET_CHECKOUT) {
+        cbm_mcp_server_pin_checkout(session->mcp);
+    }
     session->tool_profile = tool_profile;
     session->hook_event = hook_event;
     session->hook_dialect = hook_dialect;
@@ -3557,6 +3560,7 @@ static cbm_daemon_runtime_application_status_t application_request_dispatch(
     uint32_t *response_length_out) {
     switch ((cbm_daemon_application_request_kind_t)request[0]) {
     case CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT:
+    case CBM_DAEMON_APPLICATION_REQUEST_SET_CHECKOUT:
         return application_set_context(session, request, request_length);
     case CBM_DAEMON_APPLICATION_REQUEST_MCP:
         return application_mcp_request(session, request, request_length, response_out,
@@ -4141,10 +4145,10 @@ static cbm_daemon_runtime_application_status_t application_client_exchange(
                                               response_length_out, NULL, timeout_ms);
 }
 
-cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_context(
+static cbm_daemon_runtime_application_status_t client_set_context(
     cbm_daemon_runtime_client_t *client, const char *session_root, const char *allowed_root,
     cbm_mcp_tool_profile_t tool_profile, const char *hook_event, const char *hook_dialect,
-    uint32_t timeout_ms) {
+    uint32_t timeout_ms, cbm_daemon_application_request_kind_t kind) {
     if (!client || !session_root || !session_root[0]) {
         return CBM_DAEMON_RUNTIME_APPLICATION_REJECTED;
     }
@@ -4165,7 +4169,7 @@ cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_contex
     if (!request) {
         return CBM_DAEMON_RUNTIME_APPLICATION_TRANSPORT_ERROR;
     }
-    request[0] = CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT;
+    request[0] = (uint8_t)kind;
     application_put_u32(request + 1, (uint32_t)root_length);
     request[5] = allowed_root ? 1U : 0U;
     application_put_u32(request + 6, (uint32_t)allowed_length);
@@ -4195,6 +4199,21 @@ cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_contex
     }
     free(unexpected);
     return status;
+}
+
+cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_context(
+    cbm_daemon_runtime_client_t *client, const char *session_root, const char *allowed_root,
+    cbm_mcp_tool_profile_t tool_profile, const char *hook_event, const char *hook_dialect,
+    uint32_t timeout_ms) {
+    return client_set_context(client, session_root, allowed_root, tool_profile, hook_event,
+                              hook_dialect, timeout_ms, CBM_DAEMON_APPLICATION_REQUEST_SET_CONTEXT);
+}
+
+cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_checkout(
+    cbm_daemon_runtime_client_t *client, const char *root, cbm_mcp_tool_profile_t profile,
+    uint32_t timeout_ms) {
+    return client_set_context(client, root, root, profile, NULL, NULL, timeout_ms,
+                              CBM_DAEMON_APPLICATION_REQUEST_SET_CHECKOUT);
 }
 
 cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_ui_config(

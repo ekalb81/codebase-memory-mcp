@@ -408,6 +408,17 @@ cbm_http_conn_t *cbm_httpd_accept(cbm_httpd_t *d, int timeout_ms) {
     return c;
 }
 
+cbm_http_conn_t *cbm_httpd_accept_independent(cbm_httpd_t *d, int timeout_ms) {
+    cbm_http_conn_t *c = cbm_httpd_accept(d, timeout_ms);
+    if (c) {
+        cbm_mutex_lock(&d->active_mutex);
+        d->active = NULL;
+        c->owner = NULL;
+        cbm_mutex_unlock(&d->active_mutex);
+    }
+    return c;
+}
+
 void cbm_httpd_conn_close(cbm_http_conn_t *c) {
     if (!c)
         return;
@@ -539,8 +550,8 @@ int cbm_http_parse_head(const char *data, size_t len, cbm_http_req_t *req, size_
 
     /* ── Header fields ── */
     bool have_content_length = false;
-    bool have_origin = false;
     bool have_host = false;
+    bool have_authorization = false;
     bool have_content_type = false;
     bool have_accept_language = false;
     const char *p = line_end + 2;
@@ -557,9 +568,28 @@ int cbm_http_parse_head(const char *data, size_t len, cbm_http_req_t *req, size_
             return 400;
 
         if (header_name_is(p, nlen, "origin")) {
-            if (have_origin || !copy_header_value(colon + 1, eol, req->origin, sizeof(req->origin)))
-                return have_origin ? 400 : 431;
-            have_origin = true;
+            if (req->origin_present ||
+                !copy_header_value(colon + 1, eol, req->origin, sizeof(req->origin)))
+                return req->origin_present ? 400 : 431;
+            req->origin_present = true;
+        } else if (header_name_is(p, nlen, "authorization")) {
+            if (have_authorization ||
+                !copy_header_value(colon + 1, eol, req->authorization, sizeof(req->authorization))) {
+                return 400;
+            }
+            have_authorization = true;
+        } else if (header_name_is(p, nlen, "mcp-session-id")) {
+            if (req->mcp_session[0] ||
+                !copy_header_value(colon + 1, eol, req->mcp_session, sizeof(req->mcp_session)) ||
+                !req->mcp_session[0]) {
+                return 400;
+            }
+        } else if (header_name_is(p, nlen, "mcp-protocol-version")) {
+            if (req->mcp_version[0] ||
+                !copy_header_value(colon + 1, eol, req->mcp_version, sizeof(req->mcp_version)) ||
+                !req->mcp_version[0]) {
+                return 400;
+            }
         } else if (header_name_is(p, nlen, "host")) {
             if (have_host || !copy_header_value(colon + 1, eol, req->host, sizeof(req->host)))
                 return have_host ? 400 : 431;
@@ -717,6 +747,10 @@ static const char *status_reason(int status) {
         return "No Content";
     case 400:
         return "Bad Request";
+    case 401:
+        return "Unauthorized";
+    case 405:
+        return "Method Not Allowed";
     case 403:
         return "Forbidden";
     case 404:

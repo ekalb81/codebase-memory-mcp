@@ -27,6 +27,7 @@
 #include "daemon/application.h"
 #include "daemon/bootstrap.h"
 #include "daemon/frontend.h"
+#include "daemon/http_mcp.h"
 #include "daemon/host.h"
 #include "daemon/ipc.h"
 #include "daemon/project_lock.h"
@@ -1160,6 +1161,10 @@ static void print_help(void) {
     printf("  --verbose     Include informational diagnostics\n");
     printf("  --json        Print the raw MCP result envelope\n");
     printf("  --quiet cannot be combined with --progress or outer --verbose.\n");
+    printf("\nShared MCP over HTTP:\n");
+    printf("  --mcp-http=PORT --http-workspace=ENV=PATH  Share MCP on loopback (0 picks a port)\n");
+    printf("    Repeat --http-workspace or --http-readonly=ENV=PATH for each checkout.\n");
+    printf("    --http-session-seconds=N (1800)  --http-idle-seconds=N (0 keeps listening)\n");
     printf("\nUI options:\n");
     printf("  --ui=true    Enable HTTP graph visualization (persisted)\n");
     printf("  --ui=false   Disable HTTP graph visualization (persisted)\n");
@@ -2916,6 +2921,19 @@ static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpo
     return ui_result;
 }
 
+#ifdef _WIN32
+typedef DWORD main_parent_pid_t;
+#else
+typedef pid_t main_parent_pid_t;
+#endif
+
+static int main_run_frontend(int argc, char **argv, cbm_daemon_bootstrap_config_t bootstrap_config,
+                             cbm_daemon_ipc_endpoint_t *endpoint,
+                             cbm_version_cohort_manager_t *client_cohort_manager,
+                             cbm_version_cohort_lease_t *client_cohort_lease,
+                             cbm_mcp_tool_profile_t tool_profile,
+                             main_parent_pid_t process_initial_ppid);
+
 int main(int argc, char **argv) {
     /* Must remain the first statement: see allocator binding contract above. */
     cbm_alloc_init();
@@ -3555,6 +3573,26 @@ int main(int argc, char **argv) {
         .connect_timeout_ms = MAIN_CONNECT_TIMEOUT_MS,
         .startup_timeout_ms = main_startup_timeout_ms(),
     };
+    return main_run_frontend(argc, argv, bootstrap_config, endpoint, client_cohort_manager,
+                             client_cohort_lease, tool_profile, process_initial_ppid);
+}
+
+static int main_run_frontend(int argc, char **argv, cbm_daemon_bootstrap_config_t bootstrap_config,
+                             cbm_daemon_ipc_endpoint_t *endpoint,
+                             cbm_version_cohort_manager_t *client_cohort_manager,
+                             cbm_version_cohort_lease_t *client_cohort_lease,
+                             cbm_mcp_tool_profile_t tool_profile,
+                             main_parent_pid_t process_initial_ppid) {
+    cbm_daemon_process_role_t role = bootstrap_config.role;
+    if (role == CBM_DAEMON_PROCESS_MCP_CLIENT && argc > MAIN_MIN_ARGC &&
+        strncmp(argv[MAIN_MIN_ARGC], "--mcp-http=", SLEN("--mcp-http=")) == 0) {
+        setup_signal_handlers();
+        int result =
+            cbm_http_mcp_run(argc, argv, &bootstrap_config, client_cohort_manager, &g_shutdown);
+        cbm_daemon_ipc_endpoint_free(endpoint);
+        bool ok = main_version_cohort_close(&client_cohort_lease, &client_cohort_manager);
+        return ok ? result : EXIT_FAILURE;
+    }
     cbm_daemon_bootstrap_result_t bootstrap_result;
     cbm_daemon_bootstrap_status_t bootstrap_status =
         main_client_bootstrap_with_upgrade(&bootstrap_config, &bootstrap_result, true);
