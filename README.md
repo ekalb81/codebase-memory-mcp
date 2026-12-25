@@ -149,6 +149,8 @@ Hooks are enabled by default. Run `codebase-memory-mcp install --no-hooks` to re
 
 ### Session Coordination Daemon
 
+For many concurrent agent sessions, [share a loopback HTTP listener](docs/shared-http.md). Each client uses a token tied to one checkout. The listener forwards requests to the same coordination daemon that serves stdio clients.
+
 CBM automatically shares one per-account coordination daemon across Claude Code, Codex, OpenCode, and every other configured client. There is no opt-in setting for MCP servers or hook clients: the first daemon-backed CBM session starts it, each session registers its own work, and a session-managed daemon stops after the final session. A daemon started with `daemon start` remains running until stopped. The daemon owns long-lived background services such as watchers, shared indexing jobs, and the optional UI. Closing one session cancels work owned only by that session, while work still needed by another session continues.
 
 The detached daemon does not depend on an MCP frontend's stderr. It keeps owner-only durable records under the canonical `${CBM_CACHE_DIR}/logs` directory (default `~/.cache/codebase-memory-mcp/logs`):

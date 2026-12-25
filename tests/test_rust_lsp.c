@@ -749,6 +749,27 @@ TEST(rustlsp_verified_module_import_binds_the_module) {
     PASS();
 }
 
+TEST(rustlsp_inline_import_reuses_only_the_verified_crate_path) {
+    const char *caller = "use crate::a;\n"
+                         "fn top() { a::new(); }\n"
+                         "mod inner { use crate::a; pub fn nested() { a::new(); } }\n"
+                         "mod renamed { use crate::a as x; pub fn via_alias() { x::new(); } }\n"
+                         "mod other { use crate::b::a; pub fn distinct() { a::new(); } }\n";
+    const char *names[] = {"a"};
+    const char *qns[] = {"proj.src.a"};
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMResolvedCallArray out;
+    rustlsp_use_run(&a, caller, names, qns, 1, &out);
+    ASSERT_GTE(find_confident(&out, "top", "src.a.new"), 0);
+    ASSERT_GTE(find_confident(&out, "nested", "src.a.new"), 0);
+    ASSERT_LT(find_confident(&out, "nested", "src.b.new"), 0);
+    ASSERT_GTE(find_confident(&out, "via_alias", "src.a.new"), 0);
+    ASSERT_LT(find_confident(&out, "distinct", "src.a.new"), 0);
+    cbm_arena_destroy(&a);
+    PASS();
+}
+
 /* The negative partner: the IMPORTS edge of `use crate::a::Thing` fell back to
  * the module `a` because no node `Thing` exists. Binding the local `Thing` to
  * that module would turn `Thing::new()` into the free function `a.new`. The
@@ -5875,6 +5896,72 @@ TEST(rustlsp_gap_mod_inline_only_no_decl) {
     cbm_free_result(r); PASS();
 }
 
+TEST(rustlsp_inline_import_does_not_rebind_parent_impl) {
+    CBMFileResult *r = extract_rust(
+        "fn prepare() {}\n"
+        "struct Fixture;\n"
+        "impl Fixture { fn start() { prepare(); } }\n"
+        "mod child { use super::Fixture; }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_GTE(require_resolved(r, "test.src.main.Fixture.start", ".prepare"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_inline_imports_stay_in_their_module) {
+    CBMFileResult *r = extract_rust(
+        "mod first { use std::io as api; pub fn one() { api::stdout(); } }\n"
+        "mod second { use std::env as api; pub fn two() { api::args(); } }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_GTE(require_resolved(r, "one", "io.stdout"), 0);
+    ASSERT_GTE(require_resolved(r, "two", "env.args"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_inline_super_glob_preserves_parent_aliases) {
+    CBMFileResult *r = extract_rust(
+        "use std::io as api;\n"
+        "fn stdout() {}\n"
+        "mod child { use super::*; pub fn one() { api::stdout(); } }\n"
+        "mod other { use super::*; use std::env as api; pub fn two() { api::args(); } }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_GTE(require_resolved(r, "one", "std.io.stdout"), 0);
+    ASSERT_EQ(find_resolved(r, "one", "test.src.main.stdout"), -1);
+    ASSERT_GTE(require_resolved(r, "two", "env.args"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(rustlsp_inline_modules_keep_miss_count_in_sync) {
+    const char *src = "fn root(r: &String) { r.missing0(); }\n"
+                      "mod a { fn one(r: &String) { r.missing1(); } }\n"
+                      "mod b { fn two(r: &String) { r.missing2(); } }\n";
+    CBMFileResult *r = extract_rust(src);
+    ASSERT_NOT_NULL(r);
+    ASSERT_NOT_NULL(r->cached_tree);
+    TSNode root = ts_tree_root_node(r->cached_tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_rust_build_local_registry(&arena, &reg, r, r->module_qn, root, src);
+    cbm_registry_finalize(&reg);
+    reg.read_only = true;
+    CBMResolvedCallArray out = {0};
+    RustLSPContext ctx;
+    rust_lsp_init(&ctx, &arena, src, (int)strlen(src), &reg, r->module_qn, &out);
+    rust_lsp_process_file(&ctx, root);
+    int occupied = 0;
+    for (int i = 0; i < ctx.neg_memo.cap; i++)
+        occupied += ctx.neg_memo.slots[i] != 0;
+    int recorded = ctx.neg_memo.count;
+    cbm_arena_destroy(&arena);
+    cbm_free_result(r);
+    ASSERT_GTE(occupied, 3);
+    ASSERT_EQ(recorded, occupied);
+    PASS();
+}
+
 TEST(rustlsp_gap_mod_use_super_from_inside) {
     CBMFileResult *r = extract_rust(
         "fn outer_helper() {}\n"
@@ -7426,6 +7513,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_verified_import_replaces_written_crate_path);
     RUN_TEST(rustlsp_verified_import_replaces_written_path_of_an_alias);
     RUN_TEST(rustlsp_verified_module_import_binds_the_module);
+    RUN_TEST(rustlsp_inline_import_reuses_only_the_verified_crate_path);
     RUN_TEST(rustlsp_import_edge_that_fell_back_to_the_module_is_not_bound);
     RUN_TEST(rustlsp_relative_type_requires_declared_module);
     RUN_TEST(rustlsp_relative_type_ambiguous_graph_paths_fail_closed);
@@ -7906,6 +7994,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_gap_mod_with_attrs);
     RUN_TEST(rustlsp_gap_mod_with_path_attribute);
     RUN_TEST(rustlsp_gap_mod_inline_only_no_decl);
+    RUN_TEST(rustlsp_inline_import_does_not_rebind_parent_impl);
+    RUN_TEST(rustlsp_inline_imports_stay_in_their_module);
+    RUN_TEST(rustlsp_inline_super_glob_preserves_parent_aliases);
+    RUN_TEST(rustlsp_inline_modules_keep_miss_count_in_sync);
     RUN_TEST(rustlsp_gap_mod_use_super_from_inside);
     RUN_TEST(rustlsp_gap_mod_use_crate_root_path);
 

@@ -93,6 +93,7 @@ typedef enum {
     CBM_DAEMON_APPLICATION_REQUEST_HOOK_AUGMENT = 4,
     CBM_DAEMON_APPLICATION_REQUEST_SET_UI_CONFIG = 5,
     CBM_DAEMON_APPLICATION_REQUEST_UI_READINESS_PROOF = 6,
+    CBM_DAEMON_APPLICATION_REQUEST_SET_CHECKOUT = 7,
 } cbm_daemon_application_request_kind_t;
 
 typedef enum {
@@ -129,6 +130,9 @@ cbm_daemon_runtime_application_callbacks_t cbm_daemon_application_runtime_callba
 cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_context(
     cbm_daemon_runtime_client_t *client, const char *session_root, const char *allowed_root,
     cbm_mcp_tool_profile_t tool_profile, const char *hook_event, const char *hook_dialect,
+    uint32_t timeout_ms);
+cbm_daemon_runtime_application_status_t cbm_daemon_application_client_set_checkout(
+    cbm_daemon_runtime_client_t *client, const char *root, cbm_mcp_tool_profile_t profile,
     uint32_t timeout_ms);
 
 /* Persist a masked UI configuration mutation in the daemon. A zero/unknown

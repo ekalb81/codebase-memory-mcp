@@ -501,6 +501,8 @@ DAEMON_SRCS = \
     src/daemon/runtime.c \
     src/daemon/application.c \
     src/daemon/frontend.c \
+    src/daemon/http_mcp.c \
+    src/daemon/http_workspace.c \
     src/daemon/host.c \
     src/daemon/bootstrap.c \
     src/daemon/ipc.c
@@ -1446,6 +1448,10 @@ test-tsan: $(BUILD_DIR)/test-runner-tsan
 # silently skipping an occupied one. Deterministic C tests cover Windows IPC.
 test-daemon-smoke: $(BUILD_DIR)/codebase-memory-mcp
 	cd $(CURDIR) && CBM_DAEMON_SMOKE_REQUIRE_RUN=1 python3 tests/test_daemon_smoke.py $(BUILD_DIR)/codebase-memory-mcp
+
+.PHONY: test-shared-http
+test-shared-http: $(BUILD_DIR)/codebase-memory-mcp
+	python3 tests/shared_http.py $(BUILD_DIR)/codebase-memory-mcp
 
 # ── Production binary ────────────────────────────────────────────
 

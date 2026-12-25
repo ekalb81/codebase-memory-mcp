@@ -140,7 +140,6 @@ static void runtime_note_peer_image_hash(void) {}
 #endif
 
 enum {
-    RUNTIME_MAX_CLIENTS_HARD = 64,
     RUNTIME_ACCEPT_POLL_MS = 20,
     RUNTIME_WAIT_POLL_NS = 1000000,
     RUNTIME_WORKER_STACK_SIZE = 256 * 1024,
@@ -283,7 +282,7 @@ struct cbm_daemon_runtime_service {
     uint64_t frame_sequence;
 #ifdef _WIN32
     /* Only transport handles remain after the session and worker are freed. */
-    cbm_daemon_ipc_connection_t *evicted_pipes[RUNTIME_MAX_CLIENTS_HARD];
+    cbm_daemon_ipc_connection_t *evicted_pipes[CBM_DAEMON_RUNTIME_CLIENT_LIMIT];
     size_t evicted_pipe_count;
 #endif
     size_t committed_clients;
@@ -3118,7 +3117,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     runtime_process_image_reference_init(&active_image);
     if (!reservation_io || !*reservation_io || !config || !config->endpoint ||
         !config->conflict_log_path || config->conflict_log_cap_bytes == 0 ||
-        config->max_clients == 0 || config->max_clients > RUNTIME_MAX_CLIENTS_HARD ||
+        config->max_clients == 0 || config->max_clients > CBM_DAEMON_RUNTIME_CLIENT_LIMIT ||
         (config->evict_idle_on_capacity && !config->reserve_control_connection) ||
         config->lease_timeout_ms == 0 || config->request_timeout_ms == 0 ||
         config->request_timeout_ms == CBM_DAEMON_IPC_WAIT_FOREVER ||

@@ -86,8 +86,9 @@ void rust_lsp_add_use(RustLSPContext *ctx, const char *local_name, const char *m
     if (!ctx || !local_name || !module_path) {
         return;
     }
-    if (ctx->use_count % 32 == 0) {
-        int new_cap = ctx->use_count + 32;
+    RustUseScope *uses = &ctx->uses;
+    if (uses->count % 32 == 0) {
+        int new_cap = uses->count + 32;
         const char **nl =
             (const char **)cbm_arena_alloc(ctx->arena, (new_cap + 1) * sizeof(char *));
         const char **np =
@@ -95,35 +96,40 @@ void rust_lsp_add_use(RustLSPContext *ctx, const char *local_name, const char *m
         if (!nl || !np) {
             return;
         }
-        if (ctx->use_local_names && ctx->use_count > 0) {
-            memcpy(nl, ctx->use_local_names, ctx->use_count * sizeof(char *));
-            memcpy(np, ctx->use_module_paths, ctx->use_count * sizeof(char *));
+        if (uses->local_names && uses->count > 0) {
+            memcpy(nl, uses->local_names, uses->count * sizeof(char *));
+            memcpy(np, uses->module_paths, uses->count * sizeof(char *));
         }
-        ctx->use_local_names = nl;
-        ctx->use_module_paths = np;
+        uses->local_names = nl;
+        uses->module_paths = np;
     }
-    ctx->use_local_names[ctx->use_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->use_module_paths[ctx->use_count] = cbm_arena_strdup(ctx->arena, module_path);
-    ctx->use_count++;
+    int verified = cbm_name_rows_lookup(&ctx->verified_crate_paths, NULL, module_path);
+    if (verified >= 0 && ctx->import_qns) {
+        module_path = ctx->import_qns[verified];
+    }
+    uses->local_names[uses->count] = cbm_arena_strdup(ctx->arena, local_name);
+    uses->module_paths[uses->count] = cbm_arena_strdup(ctx->arena, module_path);
+    uses->count++;
 }
 
 void rust_lsp_add_glob(RustLSPContext *ctx, const char *module_qn) {
     if (!ctx || !module_qn) {
         return;
     }
-    if (ctx->glob_count % 16 == 0) {
-        int new_cap = ctx->glob_count + 16;
+    RustUseScope *uses = &ctx->uses;
+    if (uses->glob_count % 16 == 0) {
+        int new_cap = uses->glob_count + 16;
         const char **ng =
             (const char **)cbm_arena_alloc(ctx->arena, (new_cap + 1) * sizeof(char *));
         if (!ng) {
             return;
         }
-        if (ctx->glob_module_qns && ctx->glob_count > 0) {
-            memcpy(ng, ctx->glob_module_qns, ctx->glob_count * sizeof(char *));
+        if (uses->glob_module_qns && uses->glob_count > 0) {
+            memcpy(ng, uses->glob_module_qns, uses->glob_count * sizeof(char *));
         }
-        ctx->glob_module_qns = ng;
+        uses->glob_module_qns = ng;
     }
-    ctx->glob_module_qns[ctx->glob_count++] = cbm_arena_strdup(ctx->arena, module_qn);
+    uses->glob_module_qns[uses->glob_count++] = cbm_arena_strdup(ctx->arena, module_qn);
 }
 
 static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
@@ -333,9 +339,13 @@ static const char *rust_resolve_use(RustLSPContext *ctx, const char *local_name)
     }
     /* The first use of this local name (lsp_name_rows.h): a scan per use made a
      * file of thousands of `use` items quadratic. */
-    int i = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
-                                local_name);
-    return i >= 0 ? ctx->use_module_paths[i] : NULL;
+    for (RustUseScope *scope = &ctx->uses; scope; scope = scope->super_glob) {
+        int i = cbm_name_rows_first(&scope->rows, ctx->arena, scope->local_names, scope->count,
+                                    local_name);
+        if (i >= 0)
+            return scope->module_paths[i];
+    }
+    return NULL;
 }
 
 /* The Rust prelude is auto-imported into every module. We map each name
@@ -5380,6 +5390,8 @@ static void rust_process_impl(RustLSPContext *ctx, TSNode impl_node) {
     ctx->self_trait_qn = saved_trait;
 }
 
+static void rust_collect_uses(RustLSPContext *ctx, TSNode root);
+
 void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
@@ -5453,6 +5465,16 @@ void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
             /* Inline module — recurse into its declaration_list. */
             TSNode body = ts_node_child_by_field_name(c, "body", 4);
             if (!ts_node_is_null(body)) {
+                RustUseScope parent = ctx->uses;
+                ctx->uses = (RustUseScope){0};
+                rust_collect_uses(ctx, body);
+                for (int g = 0; g < ctx->uses.glob_count; g++) {
+                    const char *glob = ctx->uses.glob_module_qns[g];
+                    if (glob && strcmp(glob, "super") == 0) {
+                        ctx->uses.super_glob = &parent;
+                        break;
+                    }
+                }
                 uint32_t mnc = ts_node_child_count(body);
                 for (uint32_t j = 0; j < mnc; j++) {
                     TSNode mc = ts_node_child(body, j);
@@ -5465,6 +5487,7 @@ void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
                         rust_process_impl(ctx, mc);
                     }
                 }
+                ctx->uses = parent;
             }
         }
     }
@@ -5576,9 +5599,7 @@ static void rust_collect_uses(RustLSPContext *ctx, TSNode root) {
                 }
             }
         }
-        /* Recurse into mod_item bodies so nested uses are captured too. */
-        if (strcmp(k, "mod_item") == 0 || strcmp(k, "source_file") == 0 ||
-            strcmp(k, "declaration_list") == 0) {
+        if (strcmp(k, "source_file") == 0 || strcmp(k, "declaration_list") == 0) {
             uint32_t nc = ts_node_child_count(n);
             for (uint32_t i = 0; i < nc; i++) {
                 TSNode c = ts_node_child(n, i);
@@ -6015,9 +6036,10 @@ static void rust_build_local_registry_with_scratch(CBMArena *arena, CBMArena *bu
                     rust_collect_uses(&raw_uses, top);
                 }
             }
-            for (int ui = 0; ui < raw_uses.use_count; ui++) {
-                const char *local_name = raw_uses.use_local_names[ui];
-                const char *mod_path = raw_uses.use_module_paths[ui];
+            const RustUseScope *bindings = &raw_uses.uses;
+            for (int ui = 0; ui < bindings->count; ui++) {
+                const char *local_name = bindings->local_names[ui];
+                const char *mod_path = bindings->module_paths[ui];
                 if (!local_name || !local_name[0] || !mod_path || !mod_path[0]) {
                     continue;
                 }
@@ -6766,16 +6788,21 @@ static const char *rust_last_name(const char *path) {
  * ends in another name and is left out; otherwise `use crate::a::T` with no
  * node for `T` would turn `T::new` into a function `new` of module `a`. A
  * local name the file's text does not bind is appended, as before. */
-static void rust_lsp_bind_import(RustLSPContext *ctx, const char *local_name,
-                                 const char *target_qn) {
-    int row = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
-                                  local_name);
+static void rust_lsp_bind_import(RustLSPContext *ctx, const char *local_name, int import_index) {
+    const char *target_qn = ctx->import_qns[import_index];
+    RustUseScope *uses = &ctx->uses;
+    int row =
+        cbm_name_rows_first(&uses->rows, ctx->arena, uses->local_names, uses->count, local_name);
     if (row < 0) {
         rust_lsp_add_use(ctx, local_name, target_qn);
         return;
     }
-    if (strcmp(rust_last_name(ctx->use_module_paths[row]), rust_last_name(target_qn)) == 0) {
-        ctx->use_module_paths[row] = cbm_arena_strdup(ctx->arena, target_qn);
+    const char *written = uses->module_paths ? uses->module_paths[row] : NULL;
+    if (written && strcmp(rust_last_name(written), rust_last_name(target_qn)) == 0) {
+        if (strncmp(written, "crate::", strlen("crate::")) == 0) {
+            cbm_name_rows_add(ctx->arena, &ctx->verified_crate_paths, NULL, written, import_index);
+        }
+        uses->module_paths[row] = cbm_arena_strdup(ctx->arena, target_qn);
     }
 }
 
@@ -6792,9 +6819,10 @@ static void rust_resolve_against_registry(CBMArena *arena, const char *source, i
     ctx.cargo_manifest = manifest;
     ctx.syn_calls = synthetic_calls;
     rust_collect_uses(&ctx, root);
+    ctx.import_qns = import_qns;
     for (int i = 0; i < import_count; i++) {
         if (import_names[i] && import_qns[i]) {
-            rust_lsp_bind_import(&ctx, import_names[i], import_qns[i]);
+            rust_lsp_bind_import(&ctx, import_names[i], i);
         }
     }
     rust_lsp_process_file(&ctx, root);

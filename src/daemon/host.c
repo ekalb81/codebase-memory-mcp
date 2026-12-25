@@ -34,7 +34,6 @@
 #include <string.h>
 
 enum {
-    HOST_MAX_CLIENTS = 64,
     HOST_LEASE_TIMEOUT_MS = 30000,
     HOST_REQUEST_TIMEOUT_MS = 5000,
     HOST_RUNTIME_SHUTDOWN_MS = 10000,
@@ -1155,7 +1154,7 @@ int cbm_daemon_host_run(const cbm_daemon_host_config_t *config) {
         .identity = config->identity,
         .conflict_log_path = conflict_log,
         .conflict_log_cap_bytes = HOST_CONFLICT_LOG_CAP,
-        .max_clients = HOST_MAX_CLIENTS,
+        .max_clients = CBM_DAEMON_RUNTIME_CLIENT_LIMIT,
         .reserve_control_connection = true,
         .evict_idle_on_capacity = true,
         .lease_timeout_ms = HOST_LEASE_TIMEOUT_MS,

@@ -50,6 +50,20 @@ struct CBMCargoManifest;
 #define CBM_RUST_CONF_MACRO_KNOWN 0.85f /* known std macro mapped to fn */
 #define CBM_RUST_CONF_OPERATOR 0.88f    /* a+b → T::add (operator trait) */
 
+typedef struct RustUseScope {
+    /* `use` map: parallel arrays mapping a local-name (the last segment, or
+     * the `as` alias) to its full module path (`std::collections::HashMap`,
+     * `crate::foo::Bar`). Glob imports go in `glob_module_qns` instead. */
+    const char **local_names;
+    const char **module_paths;
+    int count;
+    CBMNameRows rows; /* local_names by name, rows in table order */
+
+    const char **glob_module_qns;
+    int glob_count;
+    struct RustUseScope *super_glob;
+} RustUseScope;
+
 /* Rust-flavoured LSP context: one per file, lifetime tied to a single
  * `cbm_extract_file()` invocation (or the cross-file caller's arena). */
 typedef struct {
@@ -70,16 +84,9 @@ typedef struct {
      * dies with the file. Zeroed by rust_lsp_init's memset (lazy alloc). */
     CBMNegMemo neg_memo;
 
-    /* `use` map: parallel arrays mapping a local-name (the last segment, or
-     * the `as` alias) to its full module path (`std::collections::HashMap`,
-     * `crate::foo::Bar`). Glob imports go in `glob_module_qns` instead. */
-    const char **use_local_names;
-    const char **use_module_paths;
-    int use_count;
-    CBMNameRows use_rows; /* use_local_names by name, rows in table order */
-
-    const char **glob_module_qns;
-    int glob_count;
+    RustUseScope uses;
+    CBMNameRows verified_crate_paths;
+    const char **import_qns;
 
     /* Exact names from top-level out-of-line `mod name;` declarations. A
      * relative scoped type may be project-qualified only when its head is in

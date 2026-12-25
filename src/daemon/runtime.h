@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #define CBM_DAEMON_SEMVER_SIZE 12U
+#define CBM_DAEMON_RUNTIME_CLIENT_LIMIT 128U
 
 /* Detailed post-admission operation ABI. It is deliberately absent from the
  * stable endpoint HELLO: an exact executable fingerprint already selects this

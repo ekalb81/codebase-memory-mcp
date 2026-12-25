@@ -16013,17 +16013,33 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
                     "    pub fn write(w: bool) -> Opts {\n"
                     "        Opts { w }\n"
                     "    }\n"
-                    "}\n");
+                    "    pub fn enabled() -> bool { true }\n"
+                    "}\n"
+                    "pub type Alias = Opts;\n"
+                    "pub use self::Opts as Handle;\n");
+    write_temp_file(tmp, "src/other.rs", "pub fn decode(p: &str) -> usize { p.len() }\n");
     write_temp_file(tmp, "src/cache.rs",
+                    "pub fn unpack(p: &str) -> usize { p.len() }\n"
+                    "pub fn decode(p: &str) -> usize { p.len() }\n"
                     "pub fn write(p: &str) -> usize {\n"
                     "    p.len()\n"
                     "}\n");
     write_temp_file(tmp, "src/main.rs",
                     "mod cache;\n"
                     "mod fsx;\n"
+                    "mod other;\n"
                     "\n"
+                    "use crate::cache::decode;\n"
                     "use crate::fsx::Opts;\n"
+                    "use external_lib::wire::Packet;\n"
                     "\n"
+                    "fn unique() { external_lib::wire::Packet::unpack(42); }\n"
+                    "fn external() { external_lib::wire::Packet::decode(42); }\n"
+                    "fn short() { Packet::decode(42); }\n"
+                    "fn imported() { decode(\"x\"); }\n"
+                    "fn local() { crate::fsx::Opts::enabled(); }\n"
+                    "fn alias() { crate::fsx::Alias::enabled(); }\n"
+                    "fn reexport() { crate::fsx::Handle::enabled(); }\n"
                     "fn run() -> bool {\n"
                     "    let o = Opts::write(true);\n"
                     "    o.w\n"
@@ -16032,6 +16048,7 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
                     "fn main() {\n"
                     "    run();\n"
                     "    cache::write(\"x\");\n"
+                    "    cache::decode(\"x\");\n"
                     "}\n");
     cbm_pipeline_t *p = NULL;
     cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_assoc.db", &p);
@@ -16043,6 +16060,16 @@ static int rust_assoc_call_free_namesake_case(int pad_files) {
     ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "run", "write", "src/cache.rs"), 0);
     /* ... while the module-qualified free call keeps its target. */
     ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "main", "write", "src/cache.rs"), 1);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "unique", "unpack", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "external", "decode", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "external", "decode", "src/other.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "short", "decode", "src/cache.rs"), 0);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "short", "decode", "src/other.rs"), 0);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "imported", "decode", "src/cache.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "main", "decode", "src/cache.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "local", "enabled", "src/fsx.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "alias", "enabled", "src/fsx.rs"), 1);
+    ASSERT_GTE(named_edge_to_file_count(s, project, "CALLS", "reexport", "enabled", "src/fsx.rs"), 1);
 
     cbm_store_close(s);
     cbm_pipeline_free(p);
@@ -16136,6 +16163,47 @@ static int rust_generic_impl_attribution_case(int pad_files) {
     }
     th_rmtree(tmp);
     PASS();
+}
+
+static int rust_inline_import_case(int pad_files) {
+    char tmp[] = "/tmp/cbm_rust_inline_XXXXXX";
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_temp_file(tmp, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    write_temp_file(tmp, "src/lib.rs",
+                    "fn prepare() {}\n"
+                    "pub struct Fixture;\n"
+                    "impl Fixture { pub fn start() { prepare(); } }\n"
+                    "mod child { use super::{Fixture, prepare}; }\n"
+                    "mod a; mod b; mod app;\n");
+    write_temp_file(tmp, "src/a.rs", "pub fn new() {}\n");
+    write_temp_file(tmp, "src/b.rs", "pub fn new() {}\n");
+    write_temp_file(tmp, "src/app.rs",
+                    "use crate::a;\n"
+                    "fn top() { a::new(); }\n"
+                    "mod inner { use crate::a; pub fn nested() { a::new(); } }\n");
+    cbm_pipeline_t *p = NULL;
+    cbm_store_t *s = rust_fixture_run(tmp, pad_files, "rust_inline.db", &p);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    ASSERT_TRUE(cross_file_call_has_strategy(s, project, "start", "prepare", "\"strategy\":\"lsp_"));
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "top", "new", "src/a.rs"), 1);
+    ASSERT_TRUE(cross_file_call_has_strategy(s, project, "nested", "new", "\"strategy\":\"lsp_"));
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "nested", "new", "src/a.rs"), 1);
+    ASSERT_EQ(named_edge_to_file_count(s, project, "CALLS", "nested", "new", "src/b.rs"), 0);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
+TEST(pipeline_rust_inline_import_preserves_parent_call) {
+    return rust_inline_import_case(0);
+}
+
+TEST(pipeline_rust_inline_import_preserves_parent_call_parallel) {
+    return rust_inline_import_case(52);
 }
 
 TEST(pipeline_rust_generic_impl_method_sources_its_calls) {
@@ -44560,6 +44628,8 @@ SUITE(pipeline_d) {
     RUN_TEST(pipeline_rust_grouped_import_resolves_assoc_call_issue2922);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake);
     RUN_TEST(pipeline_rust_assoc_call_never_binds_free_namesake_parallel);
+    RUN_TEST(pipeline_rust_inline_import_preserves_parent_call);
+    RUN_TEST(pipeline_rust_inline_import_preserves_parent_call_parallel);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls);
     RUN_TEST(pipeline_rust_generic_impl_method_sources_its_calls_parallel);
     RUN_TEST(pipeline_rust_std_receiver_never_binds_project_method);

@@ -3853,6 +3853,24 @@ static cbm_resolution_t resolve_name_lookup(const cbm_registry_t *r, const char 
                                    caller_test);
 }
 
+static bool rust_assoc_free_function_guess(const cbm_registry_t *r, const char *callee,
+                                           const cbm_resolution_t *res) {
+    if (!res->qualified_name || !weak_short_name_strategy(res->strategy) || strchr(callee, '.')) {
+        return false;
+    }
+    const char *owner = NULL;
+    const char *segment = callee;
+    for (const char *sep = strstr(segment, "::"); sep; sep = strstr(segment, "::")) {
+        owner = segment;
+        segment = sep + (sizeof("::") - SKIP_ONE);
+    }
+    if (!owner || !ascii_is_upper(owner[0])) {
+        return false;
+    }
+    const char *label = cbm_registry_label_of(r, res->qualified_name);
+    return label && strcmp(label, "Function") == 0;
+}
+
 /* The strategy chain shared by both public resolve variants (no caching here —
  * cbm_registry_resolve owns the per-file cache). `lang`: see
  * receiver_chain_admits; `caller_test`: see best_by_import_distance. */
@@ -3902,6 +3920,9 @@ static cbm_resolution_t registry_resolve_chain(const cbm_registry_t *r, const ch
         /* Strategy 3+4: name lookup */
         res = resolve_name_lookup(r, callee_name, module_qn, import_map_keys, import_map_vals,
                                   import_map_count, skip_members, lang, caller_test);
+        if (lang == CBM_LANG_RUST && rust_assoc_free_function_guess(r, callee_name, &res)) {
+            return empty_result();
+        }
     }
     return res;
 }

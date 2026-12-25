@@ -1878,6 +1878,7 @@ static char *mcp_result_from_json(const char *args_json, const char *json) {
  * ══════════════════════════════════════════════════════════════════ */
 
 struct cbm_mcp_server {
+    bool checkout_only;
     cbm_store_t *store;     /* currently open project store (or NULL) */
     bool owns_store;        /* true if we opened the store */
     char *current_project;  /* which project store is open for (heap) */
@@ -2048,6 +2049,10 @@ bool cbm_mcp_server_set_session_context(cbm_mcp_server_t *srv, const char *sessi
     srv->allowed_root_policy_set = true;
     srv->session_detected = true;
     return true;
+}
+
+void cbm_mcp_server_pin_checkout(cbm_mcp_server_t *srv) {
+    srv->checkout_only = true;
 }
 
 const char *cbm_mcp_server_session_root(const cbm_mcp_server_t *srv) {
@@ -2729,9 +2734,23 @@ static cbm_store_t *resolve_store_internal(cbm_mcp_server_t *srv, const char *pr
     return srv->store;
 }
 
+static bool comparable_root_paths_equal(const char *left, const char *right);
+
 static cbm_store_t *resolve_store(cbm_mcp_server_t *srv, const char *project) {
+    if (!srv) {
+        return NULL;
+    }
     /* Query-only callers (every read tool): strictly non-mutating resolve. */
     cbm_store_t *store = resolve_store_internal(srv, project, false, false, NULL, false);
+    if (store && srv->checkout_only) {
+        cbm_project_t record = {0};
+        bool matches = cbm_store_get_project(store, project, &record) == CBM_STORE_OK &&
+                       comparable_root_paths_equal(record.root_path, srv->session_root);
+        cbm_project_free_fields(&record);
+        if (!matches) {
+            return NULL;
+        }
+    }
     if (store && srv->read_batch_tool) {
         (void)cbm_store_read_batch_begin(store);
     }
@@ -2833,6 +2852,9 @@ static void add_git_context_json(yyjson_mut_doc *doc, yyjson_mut_val *obj, const
  * srv may be NULL (no request scope). A cancelled request gets the bare reason:
  * a partial list would mislead, and nobody is waiting for it (#2796). */
 static char *build_project_list_error(cbm_mcp_server_t *srv, const char *reason) {
+    if (srv && srv->checkout_only) {
+        return heap_strdup("No matching index for this checkout. Index the checkout first.");
+    }
     char dir_path[CBM_SZ_1K];
     cache_dir(dir_path, sizeof(dir_path));
 
@@ -2906,6 +2928,9 @@ static const char *project_pending_index_state(cbm_mcp_server_t *srv, const char
  * confirmed a corrupt database and left it in place, name that instead of a
  * misleading "project not found". */
 static char *build_no_store_error_checked(cbm_mcp_server_t *srv, const char *project) {
+    if (!srv || srv->checkout_only) {
+        return heap_strdup("No matching index for this checkout. Index the checkout first.");
+    }
     if (srv->readonly_resolve_hit_corrupt && project &&
         strcmp(project, srv->readonly_corrupt_project) == 0) {
         return build_project_list_error(
